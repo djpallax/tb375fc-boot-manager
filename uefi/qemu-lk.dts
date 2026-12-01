@@ -1,0 +1,26 @@
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+/dts-v1/;
+/ {
+    #address-cells = <2>;
+    #size-cells = <2>;
+
+    chosen {
+        atag,videolfb-fb_base_h = <0>;
+        atag,videolfb-fb_base_l = <0xfc16f000>;
+        atag,videolfb-vramSize = <0x3e90000>;
+    };
+
+    reserved-memory {
+        #address-cells = <2>;
+        #size-cells = <2>;
+        ranges;
+
+        framebuffer@fc16f000 {
+            reg = <0 0xfc16f000 0 0x3e90000>;
+        };
+
+        ramoops@48090000 {
+            reg = <0 0x48090000 0 0xe0000>;
+        };
+    };
+};

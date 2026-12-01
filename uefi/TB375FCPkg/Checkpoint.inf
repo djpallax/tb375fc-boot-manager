@@ -1,0 +1,48 @@
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+[Defines]
+  INF_VERSION = 0x00010005
+  BASE_NAME = TB375FCCheckpoint
+  FILE_GUID = 742fd405-aa73-4f27-a5e1-e712dbdd538f
+  MODULE_TYPE = DXE_DRIVER
+  ENTRY_POINT = CheckpointEntry
+
+[Sources]
+  ArchBoot.c
+  Checkpoint.c
+  Framebuffer.c
+  Grub.c
+  Handoff.c
+  UfsRead.c
+
+[Packages]
+  MdePkg/MdePkg.dec
+  MdeModulePkg/MdeModulePkg.dec
+
+[LibraryClasses]
+  ArmSmcLib
+  BaseLib
+  BaseMemoryLib
+  DxeServicesTableLib
+  FdtLib
+  IoLib
+  PrintLib
+  ResetSystemLib
+  SerialPortLib
+  TimerLib
+  UefiDriverEntryPoint
+
+[Protocols]
+  gEfiCpuArchProtocolGuid
+  gEfiBlockIoProtocolGuid
+  gEfiDevicePathProtocolGuid
+  gEfiFirmwareVolume2ProtocolGuid
+  gEfiGraphicsOutputProtocolGuid
+  gEfiSimpleTextInProtocolGuid
+  gEfiSimpleTextOutProtocolGuid
+
+[Guids]
+  gEfiEventExitBootServicesGuid
+  gFdtTableGuid
+
+[Depex]
+  TRUE

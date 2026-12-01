@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+[Defines]
+  INF_VERSION = 0x00010005
+  BASE_NAME = TB375FCMemoryMap
+  FILE_GUID = e9306761-4437-49c2-bdad-31d2ca1b6de7
+  MODULE_TYPE = BASE
+  LIBRARY_CLASS = MemoryMapLib
+
+[Sources]
+  MemoryMap.c
+
+[Packages]
+  MdePkg/MdePkg.dec
+  ArmPkg/ArmPkg.dec
+  SiliciumPkg/SiliciumPkg.dec

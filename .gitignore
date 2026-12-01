@@ -1,0 +1,14 @@
+/build/
+/out/
+/.venv/
+__pycache__/
+*.pyc
+*.efi
+*.fd
+*.img
+*.dtb
+*.lz4
+*.log
+*.pem
+*.key
+*.local.cfg

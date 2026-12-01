@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+# Fill in the filesystem UUID and kernel path for your installation.
+set default=0
+set timeout_style=menu
+set timeout=3
+insmod ext2
+insmod part_gpt
+
+menuentry 'TB375FC - Boot Arch Linux' {
+    if search.fs_uuid @ARCH_FS_UUID@ archdisk; then
+        if linux "(${archdisk})@KERNEL_PATH@" nokaslr efi=novamap,noruntime; then
+            echo 'TB375FC GRUB KERNEL LOAD OK'
+            boot
+        fi
+    fi
+    echo 'TB375FC GRUB ARCH BOOT FAIL'
+    sleep 3
+    exit
+}

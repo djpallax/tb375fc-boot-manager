@@ -1,0 +1,44 @@
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+#include <Library/MemoryMapLib.h>
+#include "Handoff.h"
+
+// The boot Image occupies this entire arena. Advertise only the heap as free.
+STATIC EFI_MEMORY_REGION_DESCRIPTOR Regions[] = {
+#if TB375FC_QEMU
+  { "QEMU PL011",     0x09000000, 0x1000,   AddDev, MMAP_IO, UNCACHEABLE, MmIO, NS_DEVICE },
+#else
+  { "MT6897 UART0",   0x11001000, 0x1000,   AddDev, MMAP_IO, UNCACHEABLE, MmIO, NS_DEVICE },
+  { "A ramoops console", TB375FC_A_RAMOOPS_CONSOLE, TB375FC_A_RAMOOPS_SIZE,
+    AddMem, MEM_RES, SYS_MEM_CAP, Reserv, UNCACHED_UNBUFFERED },
+#endif
+#if TB375FC_GRUB
+#if TB375FC_QEMU
+  { "QEMU GICD", 0x08000000, 0x10000, AddDev, MMAP_IO, UNCACHEABLE, MmIO, NS_DEVICE },
+  { "QEMU GICR", 0x080A0000, 0x20000, AddDev, MMAP_IO, UNCACHEABLE, MmIO, NS_DEVICE },
+#else
+  { "MT6897 GICD", 0x0C400000, 0x40000, AddDev, MMAP_IO, UNCACHEABLE, MmIO, NS_DEVICE },
+  { "MT6897 GICR", 0x0C440000, 0x200000, AddDev, MMAP_IO, UNCACHEABLE, MmIO, NS_DEVICE },
+#endif
+#endif
+#if TB375FC_UFS_SNAPSHOT
+  { "MT6897 UFS HCI", 0x112B0000, 0x3000, AddDev, MMAP_IO, UNCACHEABLE, MmIO, NS_DEVICE },
+#endif
+#if TB375FC_UFS_READ
+  { "Diagnostic UFS DMA", TB375FC_UFS_DMA_BASE, TB375FC_UFS_DMA_SIZE,
+    AddMem, MEM_RES, SYS_MEM_CAP, Reserv, UNCACHED_UNBUFFERED },
+#endif
+  { "LK handoff pointer",0x401FF000, 0x1000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_BACK },
+  { "UEFI FD",        0x40200000, 0x200000, AddMem, SYS_MEM, SYS_MEM_CAP, BsData, WRITE_BACK },
+  { "UEFI Stack",     0x40400000, 0x40000,  AddMem, SYS_MEM, SYS_MEM_CAP, BsData, WRITE_BACK },
+  { "DXE Heap", TB375FC_HEAP_BASE, TB375FC_HEAP_END - TB375FC_HEAP_BASE,
+    AddMem, SYS_MEM, SYS_MEM_CAP, Conv, WRITE_BACK },
+  { "LK original FDT",0x47C80000, 0x200000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_BACK },
+  { "Display Reserved", 0xFC16F000, 0x14AA000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, UNCACHED_UNBUFFERED },
+};
+
+VOID
+GetMemoryMap (EFI_MEMORY_REGION_DESCRIPTOR **Map, UINT8 *Count)
+{
+  *Map = Regions;
+  *Count = ARRAY_SIZE (Regions);
+}
