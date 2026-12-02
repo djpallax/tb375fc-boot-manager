@@ -1,4 +1,4 @@
-# Build and test in QEMU
+# Build and test the boot manager
 
 Use a Linux host with Git, Python 3, GNU Make, Clang/LLVM with AArch64 support, Device Tree Compiler, and QEMU system emulation for AArch64. The menu test also needs matching GRUB host tools and ARM64 EFI modules. The verified GRUB version was 2.16-1.
 
@@ -32,6 +32,22 @@ uefi/test-qemu.sh build/qemu-grub '' grub
 ```
 
 The test supplies a synthetic LK device tree and checks DXE Boot Services, framebuffer readback, GRUB menu output, and the controlled reset. Use a new output directory when running the packaging step again.
+
+## Build the three-entry tablet menu
+
+Copy `uefi/grub-boot-manager.cfg.example` to an ignored `*.local.cfg`
+and fill in the filesystem UUID of the existing ext4 payload volume
+as reported by `blkid`. The menu uses the standard GRUB text console
+through the tablet's EFI framebuffer. It needs no external theme or font.
+
+```sh
+uefi/build-grub.sh /path/to/arm64-efi build/manager.efi build/menu.local.cfg
+uefi/build-firmware.sh /path/to/xiaomi-14t build/tablet-mu tablet-boot-manager build/manager.efi
+uefi/pack-qemu.sh tablet-boot-manager build/tablet-mu/Build/TB375FC/DEBUG_CLANGPDB/FV/TB375FC.fd build/tablet
+```
+
+Continue with [Preparing the payloads, signing, and installing on the
+tablet](install.md) once the LK `Image` is built.
 
 ## Run the emulated UFS test
 

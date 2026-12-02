@@ -59,6 +59,22 @@ DrawText (CONST CHAR8 *Text, UINTN X, UINTN Y, UINTN Scale)
 }
 
 BOOLEAN
+ProbeFramebuffer (VOID)
+{
+  volatile UINT32 *Pixel = (volatile UINT32 *)TB375FC_FRAMEBUFFER;
+  UINT32 Saved = *Pixel;
+  UINT32 Test = Saved ^ 1;
+  BOOLEAN Passed;
+
+  *Pixel = Test;
+  __asm__ volatile ("dsb sy" ::: "memory");
+  Passed = *Pixel == Test;
+  *Pixel = Saved;
+  __asm__ volatile ("dsb sy" ::: "memory");
+  return Passed;
+}
+
+BOOLEAN
 DrawCheckpoint (IN BOOLEAN Passed)
 {
   CONST UINTN Y = TB375FC_HEIGHT / 2 - 200;

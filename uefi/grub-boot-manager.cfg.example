@@ -1,0 +1,49 @@
+set default=0
+set timeout_style=menu
+set timeout=5
+insmod ext2
+insmod part_gpt
+
+menuentry 'LineageOS 24.0' {
+    if search.fs_uuid REPLACE_WITH_PAYLOAD_FILESYSTEM_UUID lineage_disk; then
+        set lineage="(${lineage_disk})/boot/tb375fc-lineage"
+        if devicetree "${lineage}/board.dtb"; then
+            if linux "${lineage}/native.efi"; then
+                if initrd "${lineage}/native.hdr" "${lineage}/Image" "${lineage}/initrd"; then
+                    boot
+                fi
+            fi
+        fi
+    fi
+    echo 'No se pudo arrancar LineageOS'
+    sleep 3
+    exit
+}
+
+menuentry 'OrangeFox Recovery' {
+    if search.fs_uuid REPLACE_WITH_PAYLOAD_FILESYSTEM_UUID lineage_disk; then
+        set payload="(${lineage_disk})/boot/tb375fc-lineage"
+        set recovery="(${lineage_disk})/boot/tb375fc-recovery"
+        if devicetree "${recovery}/board.dtb"; then
+            if linux "${payload}/native.efi"; then
+                if initrd "${recovery}/native.hdr" "${payload}/Image" "${recovery}/initrd"; then
+                    boot
+                fi
+            fi
+        fi
+    fi
+    echo 'No se pudo arrancar OrangeFox'
+    sleep 3
+    exit
+}
+
+menuentry 'Arch Linux' {
+    if search.fs_uuid REPLACE_WITH_PAYLOAD_FILESYSTEM_UUID archdisk; then
+        if linux "(${archdisk})/boot/tb375fc-efi/Image" nokaslr efi=novamap,noruntime quiet; then
+            boot
+        fi
+    fi
+    echo 'No se pudo arrancar Arch'
+    sleep 3
+    exit
+}

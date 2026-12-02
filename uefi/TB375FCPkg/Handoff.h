@@ -29,6 +29,7 @@ typedef struct {
 } LK_HANDOFF;
 
 BOOLEAN ReadLkHandoff (OUT LK_HANDOFF *Handoff);
+BOOLEAN ProbeFramebuffer (VOID);
 BOOLEAN DrawCheckpoint (IN BOOLEAN Passed);
 #if TB375FC_UFS_SNAPSHOT
 CONST CHAR8 *UfsLinkStatus (IN CONST LK_HANDOFF *Handoff, OUT CHAR8 *Snapshot, IN UINTN SnapshotSize);
@@ -44,7 +45,12 @@ EFI_STATUS CloseUfsDisk (IN EFI_BOOT_SERVICES *Boot);
 #if TB375FC_ARCH_BOOT
 EFI_STATUS PrepareArchBoot (IN CONST LK_HANDOFF *Handoff, IN EFI_BOOT_SERVICES *Boot);
 EFI_STATUS QuiesceUfsDisk (VOID);
+#endif
 VOID Report (IN CONST CHAR8 *Message, IN BOOLEAN Ramoops);
+#if TB375FC_BUTTONS
+#include <Protocol/SimpleTextIn.h>
+EFI_STATUS StartButtons (IN EFI_BOOT_SERVICES *Boot, IN BOOLEAN Ramoops, OUT EFI_SIMPLE_TEXT_INPUT_PROTOCOL **Input);
+VOID StopButtons (VOID);
 #endif
 #if TB375FC_GRUB
 typedef struct {

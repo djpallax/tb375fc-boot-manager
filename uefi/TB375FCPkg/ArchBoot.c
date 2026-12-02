@@ -12,7 +12,6 @@
 
 #define EFI_ARCH_RAM_BASE 0x50000000ULL
 #define EFI_ARCH_RAM_END  0x60000000ULL
-#define EFI_ARCH_RAM_SIZE (EFI_ARCH_RAM_END - EFI_ARCH_RAM_BASE)
 
 STATIC UINT64
 CellPair (CONST UINT32 *Cells)
@@ -21,7 +20,7 @@ CellPair (CONST UINT32 *Cells)
 }
 
 STATIC BOOLEAN
-ValidateAdditionalRam (CONST VOID *Fdt)
+ValidateAdditionalRam (CONST VOID *Fdt, UINT64 RamBase, UINT64 RamEnd)
 {
   INT32 Memory = FdtPathOffset (Fdt, "/memory");
   INT32 Reserved = FdtPathOffset (Fdt, "/reserved-memory");
@@ -61,7 +60,7 @@ ValidateAdditionalRam (CONST VOID *Fdt)
       Base = CellPair (Reg + Index);
       Size = CellPair (Reg + Index + 2);
       if (Size != 0 && (Size > MAX_UINT64 - Base ||
-          (Base < EFI_ARCH_RAM_END && Base + Size > EFI_ARCH_RAM_BASE))) {
+          (Base < RamEnd && Base + Size > RamBase))) {
         return FALSE;
       }
     }
@@ -82,6 +81,19 @@ ArchExitBootServices (EFI_EVENT Event, VOID *Context)
   Report ("TB375FC: EFI EXIT BOOT SERVICES; UFS QUIESCED\r\n", Handoff->Ramoops);
 }
 
+STATIC EFI_STATUS
+AddRam (EFI_CPU_ARCH_PROTOCOL *Cpu, UINT64 Base, UINT64 End)
+{
+  EFI_STATUS Status;
+
+  Status = Cpu->SetMemoryAttributes (Cpu, Base, End - Base, EFI_MEMORY_WB);
+  if (EFI_ERROR (Status)) {
+    return Status;
+  }
+  return gDS->AddMemorySpace (EfiGcdMemoryTypeSystemMemory, Base, End - Base, EFI_MEMORY_WB);
+}
+
+
 EFI_STATUS
 PrepareArchBoot (CONST LK_HANDOFF *Handoff, EFI_BOOT_SERVICES *Boot)
 {
@@ -92,21 +104,32 @@ PrepareArchBoot (CONST LK_HANDOFF *Handoff, EFI_BOOT_SERVICES *Boot)
   INT32 Chosen;
   UINTN FdtCapacity = Handoff->Size + SIZE_4KB;
 
-  if (!ValidateAdditionalRam (Handoff->Fdt)) {
+  if (!ValidateAdditionalRam (Handoff->Fdt, EFI_ARCH_RAM_BASE, EFI_ARCH_RAM_END)) {
     return EFI_UNSUPPORTED;
   }
   Status = Boot->LocateProtocol (&gEfiCpuArchProtocolGuid, NULL, (VOID **)&Cpu);
   if (EFI_ERROR (Status)) {
     return Status;
   }
-  Status = Cpu->SetMemoryAttributes (Cpu, EFI_ARCH_RAM_BASE, EFI_ARCH_RAM_SIZE, EFI_MEMORY_WB);
+  Status = AddRam (Cpu, EFI_ARCH_RAM_BASE, EFI_ARCH_RAM_END);
   if (EFI_ERROR (Status)) {
     return Status;
   }
-  Status = gDS->AddMemorySpace (EfiGcdMemoryTypeSystemMemory, EFI_ARCH_RAM_BASE, EFI_ARCH_RAM_SIZE, EFI_MEMORY_WB);
+#if TB375FC_DIRECT
+  // These two ranges were checked against the fixed reservations of
+  // LineageOS A, LK B and the native Arch DT. Leave all other gaps alone.
+  if (!ValidateAdditionalRam (Handoff->Fdt, EFI_ARCH_RAM_END, 0x6D000000) ||
+      !ValidateAdditionalRam (Handoff->Fdt, 0x1C0000000ULL, 0x2C0000000ULL)) {
+    return EFI_UNSUPPORTED;
+  }
+  Status = AddRam (Cpu, EFI_ARCH_RAM_END, 0x6D000000);
+  if (!EFI_ERROR (Status)) {
+    Status = AddRam (Cpu, 0x1C0000000ULL, 0x2C0000000ULL);
+  }
   if (EFI_ERROR (Status)) {
     return Status;
   }
+#endif
   Status = Boot->AllocatePool (EfiLoaderData, FdtCapacity, &Fdt);
   if (EFI_ERROR (Status)) {
     return Status;

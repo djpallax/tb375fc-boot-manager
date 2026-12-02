@@ -14,4 +14,39 @@
 - GRUB launched the Lenovo-specific kernel through EFI. Linux recognized the handoff, retained the native DT memory banks, mounted the existing Arch root, and reached `multi-user.target`.
 - Verified the audited A-slot images and both GPT copies against the baseline after the Arch boot. Verified a second Arch boot through GRUB.
 
-These hardware results apply to one TB375FC with 12 GB of RAM and 256 GB of UFS. The Windows, Android menu-entry, recovery menu-entry, and final slot-A paths are roadmap items.
+These hardware results apply to one TB375FC with 12 GB of RAM and 256 GB of UFS.
+
+## Single-slot menu checkpoint
+
+LineageOS, OrangeFox, and Arch were exercised from the same menu in
+`boot_a`. LineageOS completed startup, OrangeFox exposed its recovery
+session over ADB, and Arch mounted its UFS root and reached
+`multi-user.target`.
+
+### Display and input experiments
+
+| Menu | Result on the tablet |
+| --- | --- |
+| Standard EFI text console | Small text and responsive physical buttons. This is the checkpoint's default. |
+| GRUB `gfxterm`, 48 px font at 2944 × 1840 | More readable, with visibly delayed selection. The first report estimated 35 s from confirmation to animation. |
+| 48 px menu, switching to the EFI text console after confirmation | The operator measured about 5 s from confirmation to the loading message, then about 22 s to the animation. |
+| GRUB `gfxmenu`, 40 px font and redraw limited to the boot list | QEMU verified rendering and navigation. The tablet booted LineageOS, but physical button response remained slow and the visual style changed. |
+| EFI text console scaled ×2 in firmware | The tablet briefly flickered and fell back to the other slot. This variant also changed buffering on UFS reads, so the failure was not isolated. |
+
+The final checkpoint restored the standard GRUB text renderer, kept
+the three short labels, and selected LineageOS after five seconds.
+The signed A-slot image matched readback and LineageOS completed
+startup on the tablet. The operator confirmed responsive physical
+buttons and measured about 19 s from confirmation to the first visible
+boot animation. The boot-control HAL reported slot A active and marked
+successful.
+
+In the 22 s timing run, the kernel logged **4.91 s** to load 186
+modules. Android started SurfaceFlinger at **17.58 s** and
+`bootanim` at **20.15 s** after kernel entry. This puts most of the
+post-message wait in Android. The approximately 2 s difference is
+an estimate that also includes the gap from service start to the
+first visible frame. Firmware timestamps were unavailable in ramoops
+for that run. Other successful runs started `bootanim` at roughly
+18.6–19.1 s, with about 4.9 s spent loading the same 186 modules.
+No Android startup optimization was validated in this checkpoint.

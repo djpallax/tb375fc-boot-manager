@@ -8,6 +8,7 @@
 
 [Sources]
   ArchBoot.c
+  Buttons.c
   Checkpoint.c
   Framebuffer.c
   Grub.c

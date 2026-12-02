@@ -130,7 +130,7 @@ EstablishLink (VOID)
 }
 
 STATIC BOOLEAN
-Submit (CONST UINT8 Packet[32], UINT32 ReadBytes)
+Submit (CONST UINT8 Packet[32], UINT32 Bytes, CONST VOID *WriteBuffer)
 {
   volatile UINT32 *Prdt = (volatile UINT32 *)(UINTN)(UCD_ADDRESS + PRDT_OFFSET);
   UINTN Attempt;
@@ -141,13 +141,17 @@ Submit (CONST UINT8 Packet[32], UINT32 ReadBytes)
   }
   ZeroMem ((VOID *)(UINTN)TB375FC_UFS_DMA_BASE, sizeof (*mRequest));
   ZeroMem ((VOID *)(UINTN)UCD_ADDRESS, PRDT_OFFSET + 16);
-  if (ReadBytes != 0) {
-    ZeroMem ((VOID *)(UINTN)DATA_ADDRESS, ReadBytes);
+  if (Bytes != 0) {
+    if (WriteBuffer == NULL) {
+      ZeroMem ((VOID *)(UINTN)DATA_ADDRESS, Bytes);
+    } else {
+      CopyMem ((VOID *)(UINTN)DATA_ADDRESS, WriteBuffer, Bytes);
+    }
     Prdt[0] = DATA_ADDRESS;
-    Prdt[3] = ReadBytes - 1;
+    Prdt[3] = Bytes - 1;
     mRequest->PrdtL = 1;
     mRequest->PrdtO = PRDT_OFFSET / sizeof (UINT32);
-    mRequest->Dd = 2;
+    mRequest->Dd = WriteBuffer == NULL ? 2 : 1;
   }
   CopyMem ((VOID *)(UINTN)UCD_ADDRESS, Packet, 32);
   mRequest->Int = 1;
@@ -186,7 +190,7 @@ DeviceInit (VOID)
   UINTN Attempt;
 
   Packet[3] = 0x5A;
-  if (!Submit (Packet, 0) || mResponse[0] != 0x20 || mResponse[6] != 0) {
+  if (!Submit (Packet, 0, NULL) || mResponse[0] != 0x20 || mResponse[6] != 0) {
     return FALSE;
   }
 
@@ -197,7 +201,7 @@ DeviceInit (VOID)
   Packet[13] = 1;
   for (Attempt = 0; Attempt <= 20; Attempt++) {
     Packet[3]++;
-    if (!Submit (Packet, 0) || mResponse[0] != 0x36 || mResponse[5] != Packet[5] ||
+    if (!Submit (Packet, 0, NULL) || mResponse[0] != 0x36 || mResponse[5] != Packet[5] ||
         mResponse[6] != 0 || mResponse[12] != Packet[12] || mResponse[13] != Packet[13]) {
       return FALSE;
     }
@@ -233,7 +237,7 @@ ReadCapacity (VOID)
   Packet[29] = 32;
   for (Attempt = 0; Attempt < 3; Attempt++) {
     Packet[3]++;
-    if (!Submit (Packet, 32) || mResponse[0] != 0x21 || mResponse[2] != GPT_LUN) {
+    if (!Submit (Packet, 32, NULL) || mResponse[0] != 0x21 || mResponse[2] != GPT_LUN) {
       return FALSE;
     }
     if (mResponse[6] == 0 && mResponse[7] == 0) {
@@ -264,7 +268,7 @@ ReadDisk (UINT32 Lba, UINT8 BlockCount, VOID *Buffer)
   Packet[20] = (UINT8)(Lba >> 8);
   Packet[21] = (UINT8)Lba;
   Packet[24] = BlockCount;
-  if (!Submit (Packet, Bytes) || mResponse[0] != 0x21 || mResponse[2] != GPT_LUN ||
+  if (!Submit (Packet, Bytes, NULL) || mResponse[0] != 0x21 || mResponse[2] != GPT_LUN ||
       mResponse[6] != 0 || mResponse[7] != 0 || (mResponse[1] & 0x60) != 0 ||
       ReadBigEndian (mResponse + 12, 4) != 0) {
     return FALSE;
@@ -373,6 +377,7 @@ ReadUfsGpt (CONST LK_HANDOFF *Handoff, CHAR8 *Evidence, UINTN EvidenceSize)
   CONST CHAR8 *Status = StartController (Handoff, Evidence, EvidenceSize, &Verified);
   return EFI_ERROR (StopController ()) ? "UFS STOP FAIL" : Status;
 }
+
 
 #if TB375FC_UFS_BLOCK
 STATIC EFI_BOOT_SERVICES *mBoot;

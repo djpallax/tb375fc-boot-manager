@@ -38,6 +38,7 @@ STATIC struct {
   END_NODE
 };
 
+#if !TB375FC_BUTTONS
 STATIC EFI_STATUS EFIAPI
 EmptyInputReset (EFI_SIMPLE_TEXT_INPUT_PROTOCOL *This, BOOLEAN ExtendedVerification)
 {
@@ -58,6 +59,7 @@ EmptyInputWait (EFI_EVENT Event, VOID *Context)
 STATIC EFI_SIMPLE_TEXT_INPUT_PROTOCOL mEmptyInput = {
   EmptyInputReset, EmptyInputRead, NULL
 };
+#endif
 
 STATIC EFI_TEXT_STRING mGraphicsOutput;
 STATIC EFI_GRAPHICS_OUTPUT_PROTOCOL_BLT mGopBlt;
@@ -69,7 +71,7 @@ STATIC CONST CHAR16 *CONST mMarkers[] = {
 };
 STATIC UINTN mMatched[ARRAY_SIZE (mMarkers)];
 
-#if TB375FC_ARCH_BOOT
+#if TB375FC_ARCH_BOOT || TB375FC_BUTTONS
 STATIC BOOLEAN mRamoops;
 STATIC CHAR8 mBootLine[256];
 STATIC UINTN mBootLineLength;
@@ -147,7 +149,7 @@ ObserveGrubText (EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *This, CHAR16 *Text)
 
   if (!EFI_ERROR (Status)) {
     for (; *Text != L'\0'; Text++) {
-#if TB375FC_ARCH_BOOT
+#if TB375FC_ARCH_BOOT || TB375FC_BUTTONS
       RecordBootText (*Text);
 #endif
       for (Index = 0; Index < ARRAY_SIZE (mMarkers); Index++) {
@@ -163,7 +165,7 @@ ObserveGrubText (EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *This, CHAR16 *Text)
 }
 
 STATIC EFI_STATUS
-PrepareConsole (EFI_SYSTEM_TABLE *System)
+PrepareConsole (EFI_SYSTEM_TABLE *System, BOOLEAN Ramoops)
 {
   EFI_BOOT_SERVICES *Boot = System->BootServices;
   EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *Output;
@@ -172,6 +174,7 @@ PrepareConsole (EFI_SYSTEM_TABLE *System)
   UINTN Count;
   EFI_HANDLE Display;
   EFI_HANDLE Input = NULL;
+  EFI_SIMPLE_TEXT_INPUT_PROTOCOL *TextInput;
   EFI_EVENT Timer;
   EFI_STATUS Status;
 
@@ -221,19 +224,24 @@ PrepareConsole (EFI_SYSTEM_TABLE *System)
     return Status;
   }
 
-  Status = Boot->CreateEvent (EVT_NOTIFY_WAIT, TPL_NOTIFY, EmptyInputWait, NULL, &mEmptyInput.WaitForKey);
+#if TB375FC_BUTTONS
+  Status = StartButtons (Boot, Ramoops, &TextInput);
+#else
+  TextInput = &mEmptyInput;
+  Status = Boot->CreateEvent (EVT_NOTIFY_WAIT, TPL_NOTIFY, EmptyInputWait, NULL, &TextInput->WaitForKey);
+#endif
   if (EFI_ERROR (Status)) {
     return Status;
   }
 
-  Status = Boot->InstallProtocolInterface (&Input, &gEfiSimpleTextInProtocolGuid, EFI_NATIVE_INTERFACE, &mEmptyInput);
+  Status = Boot->InstallProtocolInterface (&Input, &gEfiSimpleTextInProtocolGuid, EFI_NATIVE_INTERFACE, TextInput);
   if (EFI_ERROR (Status)) {
-    Boot->CloseEvent (mEmptyInput.WaitForKey);
+    Boot->CloseEvent (TextInput->WaitForKey);
     return Status;
   }
 
   System->ConsoleInHandle = Input;
-  System->ConIn = &mEmptyInput;
+  System->ConIn = TextInput;
   System->ConsoleOutHandle = Display;
   System->ConOut = Output;
   System->StandardErrorHandle = Display;
@@ -257,7 +265,7 @@ RunEmbeddedGrub (EFI_HANDLE Parent, EFI_SYSTEM_TABLE *System, BOOLEAN Ramoops, G
   EFI_STATUS Status;
 
   ZeroMem (Result, sizeof (*Result));
-  Status = PrepareConsole (System);
+  Status = PrepareConsole (System, Ramoops);
   if (EFI_ERROR (Status)) {
     return Status;
   }
@@ -290,7 +298,7 @@ RunEmbeddedGrub (EFI_HANDLE Parent, EFI_SYSTEM_TABLE *System, BOOLEAN Ramoops, G
   Boot->FreePool (Image);
   if (!EFI_ERROR (Status)) {
     ZeroMem (mMatched, sizeof (mMatched));
-#if TB375FC_ARCH_BOOT
+#if TB375FC_ARCH_BOOT || TB375FC_BUTTONS
     mRamoops = Ramoops;
     mBootLineLength = 0;
 #endif

@@ -39,6 +39,7 @@ Report (CONST CHAR8 *Message, BOOLEAN Ramoops)
   SerialPortWrite ((UINT8 *)Message, AsciiStrLen (Message));
 }
 
+
 STATIC BOOLEAN
 CheckBootServices (EFI_BOOT_SERVICES *Services)
 {
@@ -104,7 +105,11 @@ CheckpointEntry (IN EFI_HANDLE ImageHandle, IN EFI_SYSTEM_TABLE *SystemTable)
     Passed = CheckBootServices (Services);
     After = CalculateCrc32 ((VOID *)Handoff.Fdt, Handoff.Size);
     Passed = Passed && Before == After;
+#if TB375FC_DIRECT
+    Framebuffer = Handoff.Framebuffer && ProbeFramebuffer ();
+#else
     Framebuffer = Handoff.Framebuffer && DrawCheckpoint (Passed);
+#endif
     Report (Passed ? "TB375FC: DXE BOOT SERVICES OK; LK DTB CRC UNCHANGED\r\n" :
                      "TB375FC: DXE BOOT SERVICES OR LK DTB CHECK FAILED\r\n", Handoff.Ramoops);
     Report (Framebuffer ? "TB375FC: LK FRAMEBUFFER WRITE/READ OK\r\n" :
@@ -140,6 +145,9 @@ CheckpointEntry (IN EFI_HANDLE ImageHandle, IN EFI_SYSTEM_TABLE *SystemTable)
 
       Report ("TB375FC: GRUB STAGE ONE BEGIN\r\n", Handoff.Ramoops);
       Grub = RunEmbeddedGrub (ImageHandle, SystemTable, Handoff.Ramoops, &Result);
+#if TB375FC_BUTTONS
+      StopButtons ();
+#endif
       if (Result.MenuPainted) {
         Report ("TB375FC: GRUB MENU PAINTED\r\n", Handoff.Ramoops);
       }
@@ -165,7 +173,7 @@ CheckpointEntry (IN EFI_HANDLE ImageHandle, IN EFI_SYSTEM_TABLE *SystemTable)
 #endif
     }
 #endif
-#if TB375FC_UFS_SNAPSHOT
+#if TB375FC_UFS_SNAPSHOT && !TB375FC_DIRECT
     if (UfsStatus != NULL) {
       DrawProbeStatus (UfsStatus);
     }
@@ -186,7 +194,7 @@ CheckpointEntry (IN EFI_HANDLE ImageHandle, IN EFI_SYSTEM_TABLE *SystemTable)
     Report ("TB375FC: LK HANDOFF REJECTED\r\n", FALSE);
   }
 
-#if !TB375FC_QEMU && !TB375FC_KERNEL_LOAD
+#if !TB375FC_QEMU && !TB375FC_KERNEL_LOAD && !TB375FC_BUTTONS
   MicroSecondDelay (10000000);
 #endif
   ResetWarm ();
