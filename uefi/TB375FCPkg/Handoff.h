@@ -41,6 +41,9 @@ CONST CHAR8 *ReadUfsGpt (IN CONST LK_HANDOFF *Handoff, OUT CHAR8 *Evidence, IN U
 CONST CHAR8 *ExposeUfsDisk (IN CONST LK_HANDOFF *Handoff, IN EFI_BOOT_SERVICES *Boot,
                             OUT CHAR8 *Evidence, IN UINTN EvidenceSize);
 EFI_STATUS CloseUfsDisk (IN EFI_BOOT_SERVICES *Boot);
+#if TB375FC_REBOOT_DISPATCH
+BOOLEAN AndroidRecoveryRequested (VOID);
+#endif
 #endif
 #if TB375FC_ARCH_BOOT
 EFI_STATUS PrepareArchBoot (IN CONST LK_HANDOFF *Handoff, IN EFI_BOOT_SERVICES *Boot);

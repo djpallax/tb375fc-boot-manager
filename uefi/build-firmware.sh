@@ -13,6 +13,7 @@ kernel_load=0
 arch_boot=0
 buttons=0
 direct=0
+reboot_dispatch=0
 case "$target" in
     tablet) emulator=0; ufs_snapshot=0 ;;
     tablet-ufs) emulator=0; ufs_snapshot=1 ;;
@@ -42,6 +43,11 @@ if [[ $grub_stage = 1 ]]; then
     grub-file --is-arm64-efi "$grub"
     cp -- "$grub" "$work/grub.efi"
 fi
+if [[ $# -ge 5 ]]; then
+    [[ $# == 5 && $target == tablet-boot-manager && $5 == reboot-dispatch ]]
+    grep -aFxq 'set tb375fc_bcb_recovery=0' "$work/grub.efi"
+    reboot_dispatch=1
+fi
 cd "$work"
 export WORKSPACE="$work"
 export EDK_TOOLS_PATH="$mu/Mu_Basecore/BaseTools"
@@ -54,6 +60,7 @@ source "$EDK_TOOLS_PATH/BuildEnv"
 build -p TB375FCPkg/TB375FC.dsc -a AARCH64 -b DEBUG -t CLANGPDB -n "${BUILD_JOBS:-8}" \
     -D TB375FC_QEMU="$emulator" -D TB375FC_UFS_SNAPSHOT="$ufs_snapshot" -D TB375FC_UFS_READ="$ufs_read" -D TB375FC_UFS_BLOCK="$ufs_block" \
     -D TB375FC_UART_LOOPBACK="$uart_loopback" -D TB375FC_GRUB="$grub_stage" -D TB375FC_KERNEL_LOAD="$kernel_load" -D TB375FC_ARCH_BOOT="$arch_boot" \
-    -D TB375FC_BUTTONS="$buttons" -D TB375FC_DIRECT="$direct" -D ENABLE_SECUREBOOT=0 -D DEVICE_MODEL=0 \
+    -D TB375FC_BUTTONS="$buttons" -D TB375FC_DIRECT="$direct" -D TB375FC_REBOOT_DISPATCH="$reboot_dispatch" \
+    -D ENABLE_SECUREBOOT=0 -D DEVICE_MODEL=0 \
     -D MEMORY_PROTECTION=FALSE -D SHIP_MODE=FALSE
 printf '%s\n' "$target" > "$work/Build/TB375FC/DEBUG_CLANGPDB/FV/tb375fc-build-target"

@@ -19,6 +19,31 @@
   { END_DEVICE_PATH_TYPE, END_ENTIRE_DEVICE_PATH_SUBTYPE, { sizeof (EFI_DEVICE_PATH_PROTOCOL), 0 } }
 
 STATIC EFI_GUID mGrubFile = GRUB_FILE_GUID;
+#if TB375FC_REBOOT_DISPATCH
+STATIC BOOLEAN
+SelectRecovery (UINT8 *Image, UINTN ImageSize)
+{
+  STATIC CONST CHAR8 Setting[] = "\nset tb375fc_bcb_recovery=0\n";
+  UINT8 *Digit = NULL;
+  UINTN Offset;
+
+  // The standalone GRUB contains its configuration in an uncompressed tar
+  // member. Adjust its one-byte flag without changing the member size.
+  for (Offset = 0; Offset + sizeof (Setting) - 1 <= ImageSize; Offset++) {
+    if (Image[Offset] == '\n' && CompareMem (&Image[Offset], Setting, sizeof (Setting) - 1) == 0) {
+      if (Digit != NULL) {
+        return FALSE;
+      }
+      Digit = &Image[Offset + sizeof (Setting) - 3];
+    }
+  }
+  if (Digit == NULL) {
+    return FALSE;
+  }
+  *Digit = '1';
+  return TRUE;
+}
+#endif
 STATIC struct {
   VENDOR_DEVICE_PATH Device;
   EFI_DEVICE_PATH_PROTOCOL End;
@@ -288,6 +313,12 @@ RunEmbeddedGrub (EFI_HANDLE Parent, EFI_SYSTEM_TABLE *System, BOOLEAN Ramoops, G
   if (EFI_ERROR (Status)) {
     return Status;
   }
+#if TB375FC_REBOOT_DISPATCH
+  if (AndroidRecoveryRequested ()) {
+    Report (SelectRecovery (Image, ImageSize) ? "TB375FC: Android requested recovery or fastbootd\r\n" :
+            "TB375FC: GRUB recovery selector missing or ambiguous\r\n", Ramoops);
+  }
+#endif
 
   Status = Boot->InstallProtocolInterface (
                    &Device, &gEfiDevicePathProtocolGuid, EFI_NATIVE_INTERFACE, &mGrubDevice
