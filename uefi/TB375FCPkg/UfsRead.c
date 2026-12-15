@@ -461,6 +461,42 @@ STATIC EFI_BLOCK_IO_PROTOCOL mBlockIo = {
   EFI_BLOCK_IO_PROTOCOL_REVISION, &mMedia, ResetBlockIo, ReadBlocks, WriteBlocks, FlushBlocks
 };
 
+#if TB375FC_REBOOT_DISPATCH
+BOOLEAN
+AndroidRecoveryRequested (VOID)
+{
+  STATIC CONST CHAR16 MiscName[] = L"misc";
+  STATIC CONST CHAR8 Recovery[] = "boot-recovery";
+  STATIC CONST CHAR8 Fastboot[] = "boot-fastboot";
+  UINT8 Sector[BLOCK_SIZE];
+  EFI_LBA Entries, FirstUsable, LastUsable, First, Last;
+
+  // StartController already verified the primary GPT header. The standard
+  // TB375FC GPT stores misc in entry 1. Read the command at offset zero.
+  if (EFI_ERROR (ReadBlocks (&mBlockIo, mMedia.MediaId, 1, sizeof (Sector), Sector)) ||
+      ReadUnaligned32 ((CONST UINT32 *)(Sector + 80)) == 0 ||
+      ReadUnaligned32 ((CONST UINT32 *)(Sector + 84)) < 128) {
+    return FALSE;
+  }
+  Entries = ReadUnaligned64 ((CONST UINT64 *)(Sector + 72));
+  FirstUsable = ReadUnaligned64 ((CONST UINT64 *)(Sector + 40));
+  LastUsable = ReadUnaligned64 ((CONST UINT64 *)(Sector + 48));
+  if (Entries < 2 || Entries >= FirstUsable || LastUsable >= mMedia.LastBlock ||
+      EFI_ERROR (ReadBlocks (&mBlockIo, mMedia.MediaId, Entries, sizeof (Sector), Sector)) ||
+      CompareMem (Sector + 56, MiscName, sizeof (MiscName)) != 0) {
+    return FALSE;
+  }
+  First = ReadUnaligned64 ((CONST UINT64 *)(Sector + 32));
+  Last = ReadUnaligned64 ((CONST UINT64 *)(Sector + 40));
+  if (First < FirstUsable || First > Last || Last > LastUsable ||
+      EFI_ERROR (ReadBlocks (&mBlockIo, mMedia.MediaId, First, sizeof (Sector), Sector))) {
+    return FALSE;
+  }
+  return CompareMem (Sector, Recovery, sizeof (Recovery)) == 0 ||
+         CompareMem (Sector, Fastboot, sizeof (Fastboot)) == 0;
+}
+#endif
+
 #if TB375FC_ARCH_BOOT
 EFI_STATUS
 QuiesceUfsDisk (VOID)

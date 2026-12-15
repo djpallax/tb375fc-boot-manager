@@ -49,6 +49,17 @@ uefi/pack-qemu.sh tablet-boot-manager build/tablet-mu/Build/TB375FC/DEBUG_CLANGP
 Continue with [Preparing the payloads, signing, and installing on the
 tablet](install.md) once the LK `Image` is built.
 
+To honor Android recovery and Fastbootd reboot requests, build the menu and the
+firmware with the reboot dispatch option. The firmware reads `misc` from the UFS
+GPT and selects the `OrangeFox Recovery` entry immediately for those requests.
+OrangeFox receives the original BCB arguments.
+
+```sh
+uefi/build-grub.sh /path/to/arm64-efi build/manager.efi build/menu.local.cfg reboot-dispatch
+uefi/build-firmware.sh /path/to/xiaomi-14t build/tablet-mu tablet-boot-manager \
+    build/manager.efi reboot-dispatch
+```
+
 ## Run the emulated UFS test
 
 This test needs an AArch64 QEMU UEFI image, QEMU with UFS device emulation, and an `sfdisk` version with `--sector-size` support.
