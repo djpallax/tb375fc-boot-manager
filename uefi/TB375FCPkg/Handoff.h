@@ -7,7 +7,7 @@
 #define TB375FC_WIDTH        2944
 #define TB375FC_HEIGHT       1840
 #define TB375FC_HEAP_BASE    0x40440000
-#if TB375FC_KERNEL_LOAD
+#if TB375FC_KERNEL_LOAD || (TB375FC_QEMU && TB375FC_GRUB)
 #define TB375FC_HEAP_END     0x47C00000
 #elif TB375FC_GRUB
 #define TB375FC_HEAP_END     0x44000000
@@ -43,17 +43,30 @@ CONST CHAR8 *ExposeUfsDisk (IN CONST LK_HANDOFF *Handoff, IN EFI_BOOT_SERVICES *
 EFI_STATUS CloseUfsDisk (IN EFI_BOOT_SERVICES *Boot);
 #if TB375FC_REBOOT_DISPATCH
 BOOLEAN AndroidRecoveryRequested (VOID);
+#define NEXT_ENTRY_SIZE 32
+VOID SaveLog (VOID);
+BOOLEAN TakeNextEntry (OUT CHAR8 Entry[NEXT_ENTRY_SIZE]);
 #endif
 #endif
 #if TB375FC_ARCH_BOOT
 EFI_STATUS PrepareArchBoot (IN CONST LK_HANDOFF *Handoff, IN EFI_BOOT_SERVICES *Boot);
 EFI_STATUS QuiesceUfsDisk (VOID);
 #endif
+#define LOG_SIZE 4080
+extern CHAR8 mLog[LOG_SIZE];
 VOID Report (IN CONST CHAR8 *Message, IN BOOLEAN Ramoops);
 #if TB375FC_BUTTONS
 #include <Protocol/SimpleTextIn.h>
 EFI_STATUS StartButtons (IN EFI_BOOT_SERVICES *Boot, IN BOOLEAN Ramoops, OUT EFI_SIMPLE_TEXT_INPUT_PROTOCOL **Input);
 VOID StopButtons (VOID);
+VOID QueueKey (IN UINT16 ScanCode, IN CHAR16 Character);
+BOOLEAN ReadPmic (IN UINT8 Slave, IN UINT16 Address, OUT UINT8 *Value);
+BOOLEAN WritePmic (IN UINT8 Slave, IN UINT16 Address, IN UINT8 Value);
+VOID StartKeyboard (IN EFI_BOOT_SERVICES *Boot);
+VOID StopKeyboard (VOID);
+VOID PollKeyboard (VOID);
+VOID DecodeKeyboard (VOID);
+CONST CHAR8 *KeyboardStatus (VOID);
 #endif
 #if TB375FC_GRUB
 typedef struct {

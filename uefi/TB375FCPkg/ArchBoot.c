@@ -73,6 +73,12 @@ ArchExitBootServices (EFI_EVENT Event, VOID *Context)
 {
   CONST LK_HANDOFF *Handoff = Context;
 
+#if TB375FC_BUTTONS
+  StopButtons ();
+#endif
+#if TB375FC_REBOOT_DISPATCH
+  SaveLog ();
+#endif
   if (EFI_ERROR (QuiesceUfsDisk ())) {
     Report ("TB375FC: EFI EXIT UFS STOP FAILED\r\n", Handoff->Ramoops);
     ResetWarm ();

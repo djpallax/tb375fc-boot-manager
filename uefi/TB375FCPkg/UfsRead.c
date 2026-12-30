@@ -277,6 +277,28 @@ ReadDisk (UINT32 Lba, UINT8 BlockCount, VOID *Buffer)
   return TRUE;
 }
 
+#if TB375FC_REBOOT_DISPATCH
+// The only write to the disk. TakeNextEntry and SaveLog call it, each for a
+// block in misc that it has just read and recognized.
+STATIC BOOLEAN
+WriteBlock (UINT32 Lba, CONST VOID *Buffer)
+{
+  UINT8 Packet[32] = { 0x01, 0x20, GPT_LUN, 0xB0 };
+
+  Packet[14] = BLOCK_SIZE >> 8;
+  Packet[16] = 0x2A; // WRITE(10), to the medium
+  Packet[17] = 0x08;
+  Packet[18] = (UINT8)(Lba >> 24);
+  Packet[19] = (UINT8)(Lba >> 16);
+  Packet[20] = (UINT8)(Lba >> 8);
+  Packet[21] = (UINT8)Lba;
+  Packet[24] = 1;
+  return Submit (Packet, BLOCK_SIZE, Buffer) && mResponse[0] == 0x21 && mResponse[2] == GPT_LUN &&
+         mResponse[6] == 0 && mResponse[7] == 0 && (mResponse[1] & 0x60) == 0 &&
+         ReadBigEndian (mResponse + 12, 4) == 0;
+}
+#endif
+
 STATIC BOOLEAN
 ReadPrimaryGpt (UINT32 *SectorCrc)
 {
@@ -462,17 +484,15 @@ STATIC EFI_BLOCK_IO_PROTOCOL mBlockIo = {
 };
 
 #if TB375FC_REBOOT_DISPATCH
-BOOLEAN
-AndroidRecoveryRequested (VOID)
+// StartController already verified the primary GPT header. The standard
+// TB375FC GPT stores misc in entry 1.
+STATIC BOOLEAN
+FindMisc (EFI_LBA *First, EFI_LBA *Last)
 {
   STATIC CONST CHAR16 MiscName[] = L"misc";
-  STATIC CONST CHAR8 Recovery[] = "boot-recovery";
-  STATIC CONST CHAR8 Fastboot[] = "boot-fastboot";
   UINT8 Sector[BLOCK_SIZE];
-  EFI_LBA Entries, FirstUsable, LastUsable, First, Last;
+  EFI_LBA Entries, FirstUsable, LastUsable;
 
-  // StartController already verified the primary GPT header. The standard
-  // TB375FC GPT stores misc in entry 1. Read the command at offset zero.
   if (EFI_ERROR (ReadBlocks (&mBlockIo, mMedia.MediaId, 1, sizeof (Sector), Sector)) ||
       ReadUnaligned32 ((CONST UINT32 *)(Sector + 80)) == 0 ||
       ReadUnaligned32 ((CONST UINT32 *)(Sector + 84)) < 128) {
@@ -486,14 +506,89 @@ AndroidRecoveryRequested (VOID)
       CompareMem (Sector + 56, MiscName, sizeof (MiscName)) != 0) {
     return FALSE;
   }
-  First = ReadUnaligned64 ((CONST UINT64 *)(Sector + 32));
-  Last = ReadUnaligned64 ((CONST UINT64 *)(Sector + 40));
-  if (First < FirstUsable || First > Last || Last > LastUsable ||
-      EFI_ERROR (ReadBlocks (&mBlockIo, mMedia.MediaId, First, sizeof (Sector), Sector))) {
+  *First = ReadUnaligned64 ((CONST UINT64 *)(Sector + 32));
+  *Last = ReadUnaligned64 ((CONST UINT64 *)(Sector + 40));
+  return *First >= FirstUsable && *First <= *Last && *Last <= LastUsable;
+}
+
+BOOLEAN
+AndroidRecoveryRequested (VOID)
+{
+  STATIC CONST CHAR8 Recovery[] = "boot-recovery";
+  STATIC CONST CHAR8 Fastboot[] = "boot-fastboot";
+  UINT8 Sector[BLOCK_SIZE];
+  EFI_LBA First, Last;
+
+  return FindMisc (&First, &Last) &&
+         !EFI_ERROR (ReadBlocks (&mBlockIo, mMedia.MediaId, First, sizeof (Sector), Sector)) &&
+         (CompareMem (Sector, Recovery, sizeof (Recovery)) == 0 ||
+          CompareMem (Sector, Fastboot, sizeof (Fastboot)) == 0);
+}
+
+// A request for the next start only, written by tb375fc-grub in block 100 of
+// misc, which Android and LK leave alone: 16 bytes of magic, the entry padded
+// with zeros to 32 bytes, and the CRC32 of those 48. It is erased here, before
+// it is used, so that it cannot catch the tablet in a loop.
+#define NEXT_BLOCK 100
+#define LOG_BLOCK  101
+
+// Leave the messages of this start where the next system can read them, if it
+// has marked the block for that. The RAM console of LK only works in slot A.
+VOID
+SaveLog (VOID)
+{
+  STATIC CONST CHAR8 Magic[16] = "TB375FC-LOG-1";
+  STATIC UINT8 Sector[BLOCK_SIZE];
+  EFI_LBA First, Last;
+  EFI_TPL Previous;
+
+  if (!mMedia.MediaPresent || !FindMisc (&First, &Last) || Last - First < LOG_BLOCK ||
+      EFI_ERROR (ReadBlocks (&mBlockIo, mMedia.MediaId, First + LOG_BLOCK, sizeof (Sector), Sector)) ||
+      CompareMem (Sector, Magic, sizeof (Magic)) != 0) {
+    return;
+  }
+  CopyMem (Sector + sizeof (Magic), mLog, sizeof (mLog));
+  Previous = mBoot->RaiseTPL (TPL_NOTIFY);
+  WriteBlock ((UINT32)(First + LOG_BLOCK), Sector);
+  mBoot->RestoreTPL (Previous);
+}
+
+BOOLEAN
+TakeNextEntry (CHAR8 Entry[NEXT_ENTRY_SIZE])
+{
+  STATIC CONST CHAR8 Magic[16] = "TB375FC-NEXT-1";
+  UINT8 Sector[BLOCK_SIZE], Check[BLOCK_SIZE];
+  EFI_LBA First, Last;
+  EFI_TPL Previous;
+  BOOLEAN Erased;
+  UINTN Index;
+
+  if (!FindMisc (&First, &Last) || Last - First < NEXT_BLOCK ||
+      EFI_ERROR (ReadBlocks (&mBlockIo, mMedia.MediaId, First + NEXT_BLOCK, sizeof (Sector), Sector)) ||
+      CompareMem (Sector, Magic, sizeof (Magic)) != 0 ||
+      CalculateCrc32 (Sector, 48) != ReadUnaligned32 ((CONST UINT32 *)(Sector + 48))) {
     return FALSE;
   }
-  return CompareMem (Sector, Recovery, sizeof (Recovery)) == 0 ||
-         CompareMem (Sector, Fastboot, sizeof (Fastboot)) == 0;
+  CopyMem (Entry, Sector + 16, NEXT_ENTRY_SIZE);
+
+  ZeroMem (Sector, sizeof (Sector));
+  Previous = mBoot->RaiseTPL (TPL_NOTIFY);
+  Erased = WriteBlock ((UINT32)First + NEXT_BLOCK, Sector);
+  mBoot->RestoreTPL (Previous);
+  if (!Erased ||
+      EFI_ERROR (ReadBlocks (&mBlockIo, mMedia.MediaId, First + NEXT_BLOCK, sizeof (Check), Check)) ||
+      CompareMem (Check, Sector, sizeof (Sector)) != 0) {
+    return FALSE;
+  }
+
+  // It goes into a script: take only what an entry may be called.
+  for (Index = 0; Index < NEXT_ENTRY_SIZE && Entry[Index] != '\0'; Index++) {
+    if (!((Entry[Index] >= 'a' && Entry[Index] <= 'z') || (Entry[Index] >= '0' && Entry[Index] <= '9') ||
+          Entry[Index] == '-' || Entry[Index] == '>')) {
+      return FALSE;
+    }
+  }
+  return Index > 0 && Index < NEXT_ENTRY_SIZE;
 }
 #endif
 

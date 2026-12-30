@@ -8,9 +8,17 @@
 
 #include "Handoff.h"
 
+// All messages, for SaveLog
+CHAR8 mLog[LOG_SIZE];
+
 VOID
 Report (CONST CHAR8 *Message, BOOLEAN Ramoops)
 {
+  UINTN Logged = AsciiStrLen (mLog);
+
+  if (AsciiStrLen (Message) < sizeof (mLog) - Logged) {
+    AsciiStrCpyS (mLog + Logged, sizeof (mLog) - Logged, Message);
+  }
 #if !TB375FC_QEMU
   // Slot A recovery has no ftrace zone and uses a console ring without ECC.
   if (Ramoops) {

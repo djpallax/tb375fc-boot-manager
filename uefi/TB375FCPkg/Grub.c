@@ -20,27 +20,55 @@
 
 STATIC EFI_GUID mGrubFile = GRUB_FILE_GUID;
 #if TB375FC_REBOOT_DISPATCH
+// The standalone GRUB contains its configuration in an uncompressed tar member.
+// Find the only copy of a line in it, to change it without changing its size.
+STATIC UINT8 *
+FindSetting (UINT8 *Image, UINTN ImageSize, CONST CHAR8 *Line)
+{
+  CONST UINTN Length = AsciiStrLen (Line);
+  UINT8 *Found = NULL;
+  UINTN Offset;
+
+  for (Offset = 0; Offset + Length <= ImageSize; Offset++) {
+    if (Image[Offset] == '\n' && CompareMem (&Image[Offset], Line, Length) == 0) {
+      if (Found != NULL) {
+        return NULL;
+      }
+      Found = &Image[Offset];
+    }
+  }
+  return Found;
+}
+
 STATIC BOOLEAN
 SelectRecovery (UINT8 *Image, UINTN ImageSize)
 {
   STATIC CONST CHAR8 Setting[] = "\nset tb375fc_bcb_recovery=0\n";
-  UINT8 *Digit = NULL;
-  UINTN Offset;
+  UINT8 *Line = FindSetting (Image, ImageSize, Setting);
 
-  // The standalone GRUB contains its configuration in an uncompressed tar
-  // member. Adjust its one-byte flag without changing the member size.
-  for (Offset = 0; Offset + sizeof (Setting) - 1 <= ImageSize; Offset++) {
-    if (Image[Offset] == '\n' && CompareMem (&Image[Offset], Setting, sizeof (Setting) - 1) == 0) {
-      if (Digit != NULL) {
-        return FALSE;
-      }
-      Digit = &Image[Offset + sizeof (Setting) - 3];
-    }
-  }
-  if (Digit == NULL) {
+  if (Line == NULL) {
     return FALSE;
   }
-  *Digit = '1';
+  Line[sizeof (Setting) - 3] = '1';
+  return TRUE;
+}
+
+STATIC BOOLEAN
+SelectNext (UINT8 *Image, UINTN ImageSize, CONST CHAR8 *Entry)
+{
+  STATIC CONST CHAR8 Setting[] = "\nset tb375fc_next=\"\" #-------------------------------\n";
+  UINT8 *Line = FindSetting (Image, ImageSize, Setting);
+  UINTN Length = AsciiStrLen (Entry);
+
+  // The entry takes the place of as many dashes.
+  if (Line == NULL || Length > 31) {
+    return FALSE;
+  }
+  Line += AsciiStrLen ("\nset tb375fc_next=\"");
+  CopyMem (Line, Entry, Length);
+  Line[Length] = '"';
+  Line[Length + 1] = ' ';
+  Line[Length + 2] = '#';
   return TRUE;
 }
 #endif
@@ -133,8 +161,8 @@ OpaqueFramebufferBlt (
   UINTN Delta
   )
 {
-  EFI_STATUS Status;
-  volatile UINT32 *Pixels = (volatile UINT32 *)(UINTN)Gop->Mode->FrameBufferBase;
+  UINT32 Line[TB375FC_WIDTH];
+  UINT32 *Pixels = (UINT32 *)(UINTN)Gop->Mode->FrameBufferBase;
   CONST UINTN Stride = Gop->Mode->Info->PixelsPerScanLine;
   CONST UINTN Lines = Gop->Mode->Info->VerticalResolution;
   UINTN Row, Column;
@@ -154,16 +182,31 @@ OpaqueFramebufferBlt (
     __asm__ volatile ("dsb sy" ::: "memory");
     return EFI_SUCCESS;
   }
-  Status = mGopBlt (Gop, Buffer, Operation, SourceX, SourceY, DestinationX, DestinationY, Width, Height, Delta);
-  if (!EFI_ERROR (Status) && Operation == EfiBltBufferToVideo) {
-    for (Row = 0; Row < Height; Row++) {
-      for (Column = 0; Column < Width; Column++) {
-        Pixels[(DestinationY + Row) * Stride + DestinationX + Column] |= 0xFF000000;
-      }
-    }
-    __asm__ volatile ("dsb sy" ::: "memory");
+  if (Operation != EfiBltBufferToVideo) {
+    return mGopBlt (Gop, Buffer, Operation, SourceX, SourceY, DestinationX, DestinationY, Width, Height, Delta);
   }
-  return Status;
+
+  // The framebuffer is mapped uncached: a write is cheap, but reading back all
+  // of its pixels takes between 0.2 and 6 seconds, depending on the core. GRUB
+  // sends the whole screen on each change in graphics mode, so set the opaque
+  // byte in cached memory and only ever write to the panel.
+  if (Buffer == NULL || Width == 0 || Height == 0 || Width > ARRAY_SIZE (Line) ||
+      DestinationX >= Stride || Width > Stride - DestinationX ||
+      DestinationY >= Lines || Height > Lines - DestinationY) {
+    return EFI_INVALID_PARAMETER;
+  }
+  if (Delta == 0) {
+    Delta = Width * sizeof (UINT32);
+  }
+  for (Row = 0; Row < Height; Row++) {
+    CONST UINT32 *Source = (CONST UINT32 *)((CONST UINT8 *)Buffer + (SourceY + Row) * Delta) + SourceX;
+    for (Column = 0; Column < Width; Column++) {
+      Line[Column] = Source[Column] | 0xFF000000;
+    }
+    CopyMem (&Pixels[(DestinationY + Row) * Stride + DestinationX], Line, Width * sizeof (UINT32));
+  }
+  __asm__ volatile ("dsb sy" ::: "memory");
+  return EFI_SUCCESS;
 }
 
 STATIC EFI_STATUS EFIAPI
@@ -314,6 +357,16 @@ RunEmbeddedGrub (EFI_HANDLE Parent, EFI_SYSTEM_TABLE *System, BOOLEAN Ramoops, G
     return Status;
   }
 #if TB375FC_REBOOT_DISPATCH
+  {
+    CHAR8 Entry[NEXT_ENTRY_SIZE];
+
+    if (TakeNextEntry (Entry)) {
+      Report (SelectNext (Image, ImageSize, Entry) ? "TB375FC: NEXT ENTRY TAKEN: " :
+              "TB375FC: GRUB next selector missing: ", Ramoops);
+      Report (Entry, Ramoops);
+      Report ("\r\n", Ramoops);
+    }
+  }
   if (AndroidRecoveryRequested ()) {
     Report (SelectRecovery (Image, ImageSize) ? "TB375FC: Android requested recovery or fastbootd\r\n" :
             "TB375FC: GRUB recovery selector missing or ambiguous\r\n", Ramoops);
