@@ -1,0 +1,11 @@
+[Unit]
+Description=Keep the new boot menu after its first start
+ConditionPathExists=/var/lib/tb375fc-grub/pending
+After=systemd-user-sessions.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/tb375fc-grub terminar
+
+[Install]
+WantedBy=multi-user.target

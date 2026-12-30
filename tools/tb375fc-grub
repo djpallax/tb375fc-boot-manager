@@ -1,0 +1,339 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# Manage the boot menu of the TB375FC from Arch or from a root shell in Android.
+set -eu
+
+usage() {
+    cat <<'X'
+Uso: tb375fc-grub ORDEN
+
+  estado                 slot, imagenes, menu y opcion por defecto
+  entradas               nombres que aceptan las tres ordenes que siguen
+  defecto ENTRADA        la que arranca siempre
+  proximo ENTRADA|no     solo el proximo arranque, sin tocar nada
+  reiniciar ENTRADA      lo mismo, y reinicia ya
+  espera SEGUNDOS        tiempo del menu, de 1 a 60
+  menu ARCHIVO           reemplazar el menu, con copia del anterior
+  check                  revisar el menu y los archivos que usa
+  registro               lo que anoto el firmware en este arranque
+  recovery               rearmar el recovery de Arch (desde Arch)
+  kernel ARCHIVO         instalar un kernel de Arch y guardar el actual
+                         como "kernel anterior"
+  actualizar IMAGEN      instalar otro GRUB, o una copia .img.gz. Lo prueba una
+                         vez desde el otro slot; si arranca, Arch lo deja fijo solo
+X
+    exit 2
+}
+die() { echo "tb375fc-grub: $*" >&2; exit 1; }
+
+[ "$(id -u)" = 0 ] || die "hace falta root"
+tr '\000' '\n' < /proc/device-tree/compatible | grep -qiE 'tb375fc|mt6897' || die "esto no es una TB375FC"
+
+if [ -d /dev/block/by-name ]; then
+    os=android parts=/dev/block/by-name
+    R=/mnt/tb375fc-archroot
+    [ -d /data/local/tmp ] || export TMPDIR=/tmp    # OrangeFox with /data locked
+    mounted=
+    if ! grep -q " $R " /proc/mounts; then
+        mkdir -p $R
+        mount -t ext4 -o noatime $parts/archroot $R || die "no se pudo montar archroot"
+        mounted=1
+    fi
+    trap 'sync; [ -z "$mounted" ] || umount $R' EXIT
+else
+    os=arch parts=/dev/disk/by-partlabel R=
+    [ "$(findmnt -nro PARTLABEL /)" = archroot ] || die "la raiz no es archroot"
+fi
+D=$R/boot/tb375fc-grub
+K=$R/boot/tb375fc-efi
+B=$R/var/lib/tb375fc-grub
+SIZE=67108864
+
+sum() { sha256sum "$1" | cut -d' ' -f1; }
+# Write next to the target, then rename: a power cut leaves one or the other.
+put() { cat > "$1.new"; sync; mv -f "$1.new" "$1"; sync; }
+
+setting() { sed -n "s/^set $1=//p" "$D/settings.cfg" 2>/dev/null | tail -n1; }
+save_settings() { printf 'set default='"'%s'"'\nset timeout=%s\n' "$1" "$2" | put "$D/settings.cfg"; }
+
+# --- entries of the menu ----------------------------------------------------
+# "id>id<TAB>title" for each entry that can be started
+entries() {
+    awk -v q="'" '
+        /^ *(menuentry|submenu) / {
+            split($0, t, q); id = $0; sub(/.*--id /, "", id); sub(/ .*/, "", id)
+            if ($1 == "submenu") { sub_id = id ">"; next }
+            if ($0 !~ /^ /) sub_id = ""
+            if (id != "back") print sub_id id "\t" t[2]
+        }' "$D/menu.cfg"
+}
+short() { case $1 in
+    lineage|android) echo lineage ;;
+    orangefox|recovery) echo orangefox ;;
+    rescate|rescue) echo 'arch-recovery>rescue' ;;
+    consola) echo 'arch-recovery>ram' ;;
+    anterior) echo 'arch-recovery>previous' ;;
+    *) echo "$1" ;;
+esac; }
+entry() {    # name given by the user; sets $id
+    [ -n "$1" ] || usage
+    id=$(short "$1")
+    entries | cut -f1 | grep -qxF -- "$id" || die "no existe la entrada '$1' (ver: tb375fc-grub entradas)"
+}
+
+# --- the entry for the next start, in block 100 of misc ----------------------
+# The firmware erases it before it uses it, so it counts once for any system.
+MAGIC=TB375FC-NEXT-1
+LOGMAGIC=TB375FC-LOG-1
+block() { dd if=$parts/misc bs=4096 skip="${1:-100}" count=1 2>/dev/null; }
+is_clear() { [ "$(block "$1" | tr -d '\000' | wc -c)" = 0 ]; }
+marked() { [ "$(block "$1" | head -c 14 | tr -d '\000')" = "$2" ]; }
+put_block() {    # file, block
+    [ "$(blockdev --getsize64 $parts/misc)" = 524288 ] || die "tamaño inesperado de misc"
+    head -c $((4096 - $(wc -c < "$1"))) /dev/zero >> "$1"
+    dd if="$1" of=$parts/misc bs=4096 seek="$2" count=1 conv=notrunc,fsync 2>/dev/null
+    echo 3 > /proc/sys/vm/drop_caches
+    block "$2" | cmp -s - "$1" || die "no se guardo en misc"
+    rm -f "$1"
+}
+arm_log() {    # lets the firmware write its messages there
+    if is_clear 101; then t=$(mktemp); printf '%s' $LOGMAGIC > "$t"; put_block "$t" 101; fi
+}
+next() { marked 100 $MAGIC || return 0; block | head -c 48 | tail -c 32 | tr -d '\000'; }
+set_next() {    # entry, or nothing to forget it
+    is_clear 100 || marked 100 $MAGIC || die "el bloque 100 de misc tiene datos ajenos: no lo toco"
+    t=$(mktemp)
+    if [ -n "$1" ]; then
+        [ ${#1} -lt 32 ] || die "nombre de entrada muy largo"
+        { printf '%s\000\000%s' $MAGIC "$1"; head -c $((32 - ${#1})) /dev/zero; } > "$t"
+        # shellcheck disable=SC2046
+        bytes $(crc < "$t") >> "$t"
+        [ "$(wc -c < "$t")" = 52 ] || die "no se armo el pedido"
+    fi
+    put_block "$t" 100
+}
+
+# --- the A/B record of Android, at 2048 in misc -----------------------------
+bytes() { for v in "$@"; do printf "\\$(printf %03o "$v")"; done; }
+crc() { gzip -c | tail -c 8 | head -c 4 | od -An -v -tu1; }
+read_ab() { dd if=$parts/misc bs=2048 skip=1 count=1 2>/dev/null | head -c 32 | od -An -v -tu1 | tr '\n' ' '; }
+load_ab() {
+    # shellcheck disable=SC2046
+    set -- $(read_ab)
+    [ $# = 32 ] && [ "$5 $6 $7 $8 $9 ${10}" = "66 67 65 66 1 2" ] || die "registro A/B desconocido"
+    want="${29} ${30} ${31} ${32}"
+    head28=$(echo "$@" | cut -d' ' -f1-28)
+    # shellcheck disable=SC2046,SC2086
+    [ "$(echo $(bytes $head28 | crc))" = "$want" ] || die "registro A/B dañado"
+    slot=$([ "$2" = 98 ] && echo b || echo a)
+    a=${13} b=${15}
+}
+store_ab() {    # new bytes for A and B
+    t=$(mktemp)
+    n=$(echo "$head28" | awk -v a="$1" -v b="$2" '{ $13 = a; $15 = b; print }')
+    # shellcheck disable=SC2046,SC2086
+    { bytes $n; bytes $(bytes $n | crc); } > "$t"
+    [ "$(wc -c < "$t")" = 32 ] || die "no se armo el registro A/B"
+    dd if="$t" of=$parts/misc bs=1 seek=2048 conv=notrunc 2>/dev/null
+    sync
+    dd if=$parts/misc bs=2048 skip=1 count=1 2>/dev/null | head -c 32 | cmp - "$t" || die "no se guardo el registro A/B"
+    rm -f "$t"
+}
+
+is_image() {
+    [ "$(wc -c < "$1")" = $SIZE ] && [ "$(head -c 8 "$1")" = 'ANDROID!' ] &&
+        [ "$(tail -c 64 "$1" | head -c 4)" = AVBf ]
+}
+write_boot() {    # image, slot
+    p=$parts/boot_$2
+    [ "$(blockdev --getsize64 "$p")" = $SIZE ] || die "tamaño inesperado de boot_$2"
+    mkdir -p "$B"
+    old=$(sum "$p")
+    if [ ! -e "$B/boot_$2-$old.img.gz" ]; then
+        gzip -c < "$p" > "$B/tmp.gz"
+        [ "$(gzip -dc "$B/tmp.gz" | sha256sum | cut -d' ' -f1)" = "$old" ] || die "fallo la copia de boot_$2"
+        mv "$B/tmp.gz" "$B/boot_$2-$old.img.gz"
+        sync
+    fi
+    echo "Copia anterior: $B/boot_$2-$old.img.gz"
+    if dd if="$1" of="$p" bs=1048576 conv=notrunc,fsync 2>/dev/null; then
+        echo 3 > /proc/sys/vm/drop_caches
+        [ "$(sum "$p")" = "$(sum "$1")" ] && return
+    fi
+    echo "No coincide lo escrito; restauro la copia" >&2
+    gzip -dc "$B/boot_$2-$old.img.gz" | dd of="$p" bs=1048576 conv=notrunc,fsync 2>/dev/null || true
+    [ "$(sum "$p")" = "$old" ] || die "boot_$2 QUEDO MAL: no reinicies y restaura $B/boot_$2-$old.img.gz"
+    die "boot_$2 no se pudo escribir (quedo como estaba)"
+}
+
+check() {    # menu file
+    bad=0
+    tail -n1 "$1" | grep -qx 'set menu_source=disk' || { echo "falta la ultima linea: set menu_source=disk"; bad=1; }
+    if command -v grub-script-check >/dev/null; then
+        grub-script-check "$1" || bad=1
+    else
+        [ "$(tr -cd '{' < "$1" | wc -c)" = "$(tr -cd '}' < "$1" | wc -c)" ] || { echo "llaves sin cerrar"; bad=1; }
+    fi
+    # Follow the variables of the menu to the files it names.
+    for f in $(awk '
+        /^[ \t]*set [a-z]+="/ { n = $2; sub(/=.*/, "", n); v = $0; sub(/^[^"]*"/, "", v); sub(/".*/, "", v); var[n] = v }
+        /^[ \t]*(if )?(linux|initrd|devicetree) / {
+            while (match($0, /"[^"]*"/)) {
+                f = substr($0, RSTART + 1, RLENGTH - 2); $0 = substr($0, RSTART + RLENGTH)
+                for (i = 0; i < 4; i++) for (n in var) { k = index(f, "${" n "}"); if (k) f = substr(f, 1, k - 1) var[n] substr(f, k + length(n) + 3) }
+                sub(/^\(\$\{bootdisk\}\)/, "", f); print f
+            }
+        }' "$1" | sort -u); do
+        [ -s "$R$f" ] || { echo "falta $f"; bad=1; }
+    done
+    for i in lineage orangefox arch; do
+        grep -q -- "--id $i " "$1" || { echo "falta la entrada $i"; bad=1; }
+    done
+    return $bad
+}
+
+copy_lib() {    # program, into $t
+    install -Dm755 "$1" "$t$2"
+    ldd "$1" | grep -oE '/[^ ]+' | while read -r l; do [ -e "$t$l" ] || install -Dm755 "$l" "$t$l"; done
+}
+recovery() {
+    [ $os = arch ] || die "el recovery se arma desde Arch"
+    s=/usr/local/lib/tb375fc-grub
+    t=$(mktemp -d)
+    trap 'rm -rf "$t"' EXIT
+    mkdir -p "$t"/bin "$t"/dev "$t"/proc "$t"/sys "$t"/run "$t"/new "$t"/mnt "$t"/tmp "$t"/etc "$t"/rescue "$t"/modules
+    mknod "$t/dev/console" c 5 1
+    copy_lib /usr/lib/initcpio/busybox /bin/busybox
+    # This busybox has no applets for these
+    for p in mount setsid switch_root insmod; do copy_lib "$(command -v $p)" "/bin/$p"; done
+    for p in e2fsck resize2fs tune2fs blkid; do copy_lib "$(command -v $p)" "/usr/sbin/$p"; done
+    install -m755 $s/init "$t/init"
+    install -m644 $s/tb375fc-rescue.target $s/tb375fc-rescue-info.service $s/blacklist.conf "$t/rescue/"
+    echo 'export PATH=/usr/sbin:/bin PS1="recovery# "' > "$t/etc/profile"
+    sed -i 's|^export PATH=/bin$|export PATH=/usr/sbin:/bin|' "$t/init"
+    # The keyboard cover, for the shell in memory
+    modprobe --show-depends oneplus-pogo-kbd 2>/dev/null | awk '$1 == "insmod" { print $2 }' | while read -r m; do
+        n=$(basename "$m"); n=${n%.zst}
+        case $m in *.zst) zstd -dqc "$m" > "$t/modules/$n" ;; *) cp "$m" "$t/modules/$n" ;; esac
+        echo "$n" >> "$t/modules.order"
+    done
+    # Every program that init calls has to be there
+    for p in ash basename cat cp cttyhack grep insmod ln mkdir mount reboot setsid sleep switch_root umount e2fsck; do
+        [ -x "$t/bin/$p" ] || [ -x "$t/usr/sbin/$p" ] || /usr/lib/initcpio/busybox --list | grep -qx "$p" || die "al rescate le falta $p"
+    done
+    (cd "$t" && find . -mindepth 1 -printf '%P\n' | sort | bsdtar --uid 0 --gid 0 -cnf - --format=newc -T -) | gzip -9 | put "$D/recovery.img"
+    mkdir "$t/x" && : > "$t/x/ram-only"
+    (cd "$t/x" && echo ram-only | bsdtar --uid 0 --gid 0 -cnf - --format=newc -T -) | gzip -9 | put "$D/ram.img"
+    ls -l "$D/recovery.img" "$D/ram.img"
+}
+
+cmd=${1:-}
+[ $# = 0 ] || shift
+case $cmd in
+estado)
+    load_ab
+    echo "Slot en uso: $slot   (A: prioridad $((a & 15)), intentos $(((a >> 4) & 7)), probado $((a >> 7)) | B: $((b & 15)), $(((b >> 4) & 7)), $((b >> 7)))"
+    for s in a b; do echo "boot_$s: $(sum $parts/boot_$s | cut -c1-16)"; done
+    if [ -s "$D/menu.cfg" ]; then
+        echo "Por defecto: $(setting default | tr -d "'"), espera $(setting timeout) s"
+        n=$(next); [ -z "$n" ] || echo "Solo el proximo arranque: $n"
+        [ ! -s "$B/pending" ] || echo "GRUB nuevo a prueba en el slot $(cut -d" " -f1 "$B/pending")"
+    else
+        echo "No hay menu en el disco: se usa el incorporado"
+    fi ;;
+entradas)
+    entries | while IFS="$(printf '\t')" read -r id title; do
+        n=$id
+        for a in android recovery rescate consola anterior; do [ "$(short $a)" != "$id" ] || n=$a; done
+        [ "$n" = "$id" ] && printf '%-34s %s\n' "$id" "$title" || printf '%-34s %s\n' "$n ($id)" "$title"
+    done ;;
+defecto)
+    entry "${1:-}"
+    t=$(setting timeout); save_settings "$id" "${t:-5}"
+    echo "Desde ahora arranca siempre '$id'" ;;
+espera)
+    case ${1:-} in ''|*[!0-9]*) usage ;; esac
+    { [ "$1" -ge 1 ] && [ "$1" -le 60 ]; } || usage
+    d=$(setting default | tr -d "'"); save_settings "${d:-lineage}" "$1" ;;
+proximo|reiniciar)
+    if [ "$cmd ${1:-}" = 'proximo no' ]; then set_next ''; exit; fi
+    entry "${1:-}"
+    set_next "$id"
+    echo "El proximo arranque, y solo ese, entra a '$id'"
+    [ "$cmd" = proximo ] || {
+        sync
+        if [ $os = arch ]; then systemctl reboot; exit; fi
+        [ -z "$mounted" ] || { umount $R; mounted=; }    # Arch finds its disk clean
+        reboot
+    } ;;
+al-reiniciar)    # from tb375fc-grub-reboot.service: "reboot recovery" and the like
+    p=$(cat /run/systemd/reboot-param 2>/dev/null || true)
+    [ -n "$p" ] || exit 0
+    id=$(short "$p")
+    if entries | cut -f1 | grep -qxF -- "$id"; then set_next "$id"; fi ;;
+menu)
+    [ -s "${1:-}" ] || usage
+    check "$1" || die "el menu no se cambio"
+    [ ! -s "$D/menu.cfg" ] || cp "$D/menu.cfg" "$D/menu.cfg.anterior"
+    put "$D/menu.cfg" < "$1" ;;
+check)
+    check "$D/menu.cfg" && echo "Menu correcto" ;;
+registro)
+    marked 101 $LOGMAGIC || { arm_log; die "todavia no hay registro: queda activado para el proximo arranque"; }
+    block 101 | tail -c 4080 | tr -d '\000\r' ;;
+recovery) recovery ;;
+kernel)
+    [ -s "${1:-}" ] || usage
+    [ "$(dd if="$1" bs=1 skip=56 count=4 2>/dev/null)" = ARMd ] || die "no es un kernel ARM64"
+    [ "$(head -c 2 "$1")" = MZ ] || die "el kernel no tiene cabecera EFI"
+    if [ "$(sum "$1")" != "$(sum "$K/Image")" ]; then
+        cp "$K/Image" "$K/Image.anterior.new"; mv "$K/Image.anterior.new" "$K/Image.anterior"
+        put "$K/Image" < "$1"
+        [ "$(sum "$1")" = "$(sum "$K/Image")" ] || die "la copia no coincide"
+    fi ;;
+actualizar)
+    img=${1:-/dev/null}
+    case $img in
+    *-[0-9a-f]*.img.gz)    # a copy that this command made; its name has its sum
+        wanted=${img%.img.gz}; wanted=${wanted##*-}
+        mkdir -p "$B"; gzip -dc "$img" > "$B/restore.img"; img=$B/restore.img ;;
+    *)  [ -s "$img.sha256" ] || die "falta $img.sha256"
+        wanted=$(cut -c1-64 "$img.sha256") ;;
+    esac
+    [ "$wanted" = "$(sum "$img")" ] || die "la imagen no coincide con su suma"
+    is_image "$img" || die "no es una imagen de boot completa y firmada"
+    load_ab
+    [ $slot = a ] && other=b || other=a
+    # LK protects the slot in use. The other one gets the new image, goes first
+    # with one try and is not proven: if it fails, LK comes back to this one.
+    write_boot "$img" $other
+    rm -f "$B/restore.img"
+    arm_log
+    set_next arch    # it finishes the job, and Android only starts from A
+    echo "$other $wanted" | put "$B/pending"
+    if [ $slot = a ]; then store_ab $(((a & 128) | 62)) 31; else store_ab 31 $(((b & 128) | 62)); fi
+    echo "Listo. Reinicia: el GRUB nuevo se prueba una vez y entra a Arch, que lo deja fijo."
+    echo "Si no arranca, la tablet vuelve sola al GRUB de ahora." ;;
+terminar)    # Arch runs this by itself after a start with a new GRUB
+    [ $os = arch ] || die "se termina desde Arch"
+    [ -s "$B/pending" ] || die "no hay un GRUB nuevo a prueba"
+    read -r trial wanted < "$B/pending"
+    load_ab
+    rm -f "$B/pending"
+    if [ "$slot" != "$trial" ]; then
+        # Put the slot that works first, and the failed one out of the way.
+        if [ $slot = a ]; then store_ab 159 14; else store_ab 14 159; fi
+        die "el GRUB nuevo no arranco desde el slot $trial: sigue el anterior"
+    fi
+    [ $slot = a ] && other=b || other=a
+    [ "$(sum $parts/boot_$slot)" = "$wanted" ] || die "boot_$slot no es la imagen que se instalo"
+    if [ "$(sum $parts/boot_$other)" != "$wanted" ]; then
+        t=$(mktemp -p "$B")
+        dd if=$parts/boot_$slot of="$t" bs=1048576 2>/dev/null
+        write_boot "$t" $other
+        rm -f "$t"
+    fi
+    store_ab 159 62    # A first and proven, B as its spare
+    echo "Los dos slots tienen el GRUB nuevo." ;;
+*) usage ;;
+esac

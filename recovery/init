@@ -1,0 +1,87 @@
+#!/bin/busybox ash
+# SPDX-License-Identifier: GPL-2.0-only
+# First program of the recovery entries of the TB375FC. The kernel ignores the
+# parameters of GRUB, so the presence of this initramfs is what selects them.
+#
+# It checks the disk, then starts Arch without the desktop, the GPU, the camera
+# or the sensors. If the disk cannot be used it stays in memory, with a shell on
+# the screen and on the USB serial port. /ram-only asks for that from the start.
+export PATH=/bin
+/bin/busybox --install -s /bin
+mount -t devtmpfs dev /dev 2>/dev/null
+mount -t proc proc /proc
+mount -t sysfs sys /sys
+mount -t tmpfs -o mode=755,nosuid,nodev run /run
+mount -t configfs configfs /sys/kernel/config
+exec </dev/console >/dev/console 2>&1
+echo 4 > /proc/sys/kernel/printk
+
+say() { echo "RECOVERY: $*"; echo "<5>tb375fc-recovery: $*" > /dev/kmsg; }
+
+usb_serial() {
+    local g=/sys/kernel/config/usb_gadget/tb375fc n=0 u
+    mkdir -p $g/strings/0x409 $g/configs/c.1/strings/0x409 $g/functions/acm.GS0 || return
+    echo 0x1d6b > $g/idVendor
+    echo 0x0104 > $g/idProduct
+    echo TB375FC > $g/strings/0x409/manufacturer
+    echo 'Arch Linux recovery console' > $g/strings/0x409/product
+    echo 'ACM console' > $g/configs/c.1/strings/0x409/configuration
+    ln -s $g/functions/acm.GS0 $g/configs/c.1/acm.GS0
+    while [ $n -lt 10 ]; do
+        for u in /sys/class/udc/*; do
+            [ -e "$u" ] && { basename $u > $g/UDC; return; }
+        done
+        sleep 1; n=$((n + 1))
+    done
+    say "no USB controller"
+}
+
+memory_shell() {
+    say "$*"
+    for m in $(cat /modules.order 2>/dev/null); do insmod /modules/$m 2>/dev/null; done
+    usb_serial
+    cat <<X
+
+  Consola en memoria. Teclado de la tablet, o USB desde una PC (/dev/ttyACM0).
+    e2fsck -f $root          revisar el disco de Arch
+    mount $root /mnt         montarlo
+    reboot -f                      reiniciar
+X
+    while :; do [ -c /dev/ttyGS0 ] && setsid ash -c 'exec ash -l </dev/ttyGS0 >/dev/ttyGS0 2>&1'; sleep 2; done &
+    while :; do setsid cttyhack ash -l; sleep 1; done
+}
+
+find_root() {
+    local n=0 p
+    while [ $n -lt 40 ]; do
+        for p in /sys/class/block/*/uevent; do
+            grep -qsx PARTNAME=archroot "$p" && { root=/dev/$(basename ${p%/uevent}); return 0; }
+        done
+        sleep .5; n=$((n + 1))
+    done
+    return 1
+}
+
+root='/dev/sdXX'
+find_root
+found=$?
+[ -e /ram-only ] && memory_shell "no se tocó el disco"
+[ $found = 0 ] || memory_shell "no aparece la partición archroot"
+
+say "revisando $root"
+e2fsck -p $root
+r=$?
+say "e2fsck terminó con $r"
+[ $r -lt 4 ] || memory_shell "el disco necesita una reparación manual: e2fsck $root"
+mount -t ext4 -o ro $root /new || memory_shell "no se pudo montar $root"
+[ -x /new/usr/lib/systemd/systemd ] || memory_shell "no hay un sistema en $root"
+
+# Kept in /run, so nothing of this is left on the disk.
+units=/run/systemd/system
+mkdir -p $units /run/modprobe.d /run/issue.d
+cp /rescue/tb375fc-rescue.target /rescue/tb375fc-rescue-info.service $units/
+for u in systemd-modules-load.service tb375fc-gpu.service; do ln -s /dev/null $units/$u; done
+cp /rescue/blacklist.conf /run/modprobe.d/tb375fc-rescue.conf
+umount /sys/kernel/config
+say "iniciando Arch en modo rescate"
+exec switch_root /new /usr/lib/systemd/systemd --unit=tb375fc-rescue.target

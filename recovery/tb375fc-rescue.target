@@ -1,0 +1,9 @@
+[Unit]
+Description=TB375FC rescue mode: network, SSH and consoles, without the desktop
+Requires=basic.target
+Wants=dbus.service systemd-logind.service systemd-user-sessions.service getty@tty1.service
+Wants=tb375fc-display.service tb375fc-charging.service tb375fc-usb-console.service
+Wants=tb375fc-wifi.service iwd.service NetworkManager.service systemd-resolved.service
+Wants=tb375fc-ssh.service sshd.service tb375fc-rescue-info.service
+After=basic.target
+AllowIsolate=yes
