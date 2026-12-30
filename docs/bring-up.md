@@ -63,7 +63,10 @@ No Android startup optimization was validated in this checkpoint.
 - Started without touching the menu: Arch and rescue mode with a one-time
   request, OrangeFox with `reboot recovery` from Arch and `adb reboot recovery`
   from LineageOS, and LineageOS as the default.
+- Arch started with the previous kernel, and the console in memory answered over
+  USB with the keyboard attached and the disk untouched.
 - `tb375fc-grub` ran from Arch, OrangeFox, and LineageOS with `adb root`.
+  Installing a boot image from Android was not tried.
 - Rescue mode needs a kernel without `CONFIG_INITRAMFS_FORCE`. The first try
   started the normal desktop, as the kernel ignored the initramfs.
 - After a forced power-off with the power button, one start had no Wi-Fi: LK
