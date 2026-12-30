@@ -60,6 +60,19 @@ uefi/build-firmware.sh /path/to/xiaomi-14t build/tablet-mu tablet-boot-manager \
     build/manager.efi reboot-dispatch
 ```
 
+## Build the large menu
+
+This is the menu in use on the tablet. The image only carries a loader and a
+backup copy of the entries; the menu itself is read from the ext4 volume.
+See [the menu](menu.md). The font is any monospaced TrueType font.
+
+```sh
+uefi/build-menu.sh /path/to/arm64-efi build/menu.efi FILESYSTEM_UUID \
+    /path/to/DejaVuSansMono.ttf
+uefi/build-firmware.sh /path/to/xiaomi-14t build/tablet-mu tablet-boot-manager \
+    build/menu.efi reboot-dispatch
+```
+
 ## Run the emulated UFS test
 
 This test needs an AArch64 QEMU UEFI image, QEMU with UFS device emulation, and an `sfdisk` version with `--sector-size` support.
