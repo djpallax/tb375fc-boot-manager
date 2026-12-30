@@ -1,0 +1,10 @@
+[Unit]
+Description=Describe the TB375FC rescue mode on the login screen
+After=tb375fc-display.service
+Before=getty@tty1.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c 'printf "\\n  MODO RESCATE: sin escritorio, GPU, camara ni sensores.\\n  Red: \\\\\\\\4{wlan0}   Consola USB desde una PC: /dev/ttyACM0\\n  Escritorio: sudo systemctl isolate graphical.target   Salir: sudo reboot\\n\\n" > /run/issue.d/tb375fc-rescue.issue'
+ExecStart=-/usr/bin/setfont -C /dev/tty1 -d

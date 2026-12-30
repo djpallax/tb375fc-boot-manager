@@ -50,3 +50,25 @@ first visible frame. Firmware timestamps were unavailable in ramoops
 for that run. Other successful runs started `bootanim` at roughly
 18.6–19.1 s, with about 4.9 s spent loading the same 186 modules.
 No Android startup optimization was validated in this checkpoint.
+
+## December 30, 2026: large menu, keyboard cover, and rescue mode
+
+- The large `gfxterm` menu responds at once after the framebuffer copies were
+  reworked. The operator confirmed the speed with the physical buttons.
+- The keyboard cover stayed silent through three images. Tests from Linux
+  reproduced only the part of the LK state that had been guessed. A dump of
+  the pin, clock, and PMIC registers from the firmware, compared with one from
+  Linux, showed the last cause: LK leaves VTP off. The operator confirmed
+  arrows, Enter, Esc, and the editor.
+- Started without touching the menu: Arch and rescue mode with a one-time
+  request, OrangeFox with `reboot recovery` from Arch and `adb reboot recovery`
+  from LineageOS, and LineageOS as the default.
+- Arch started with the previous kernel, and the console in memory answered over
+  USB with the keyboard attached and the disk untouched.
+- `tb375fc-grub` ran from Arch, OrangeFox, and LineageOS with `adb root`.
+  Installing a boot image from Android was not tried.
+- Rescue mode needs a kernel without `CONFIG_INITRAMFS_FORCE`. The first try
+  started the normal desktop, as the kernel ignored the initramfs.
+- After a forced power-off with the power button, one start had no Wi-Fi: LK
+  had not passed the radio memory that the kernel checks. A normal restart
+  brought it back. The cause was not confirmed.

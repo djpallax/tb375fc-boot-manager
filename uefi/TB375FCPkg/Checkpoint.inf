@@ -13,11 +13,14 @@
   Framebuffer.c
   Grub.c
   Handoff.c
+  Keyboard.c
+  Pmic.c
   UfsRead.c
 
 [Packages]
   MdePkg/MdePkg.dec
   MdeModulePkg/MdeModulePkg.dec
+  EmbeddedPkg/EmbeddedPkg.dec
 
 [LibraryClasses]
   ArmSmcLib
@@ -40,6 +43,7 @@
   gEfiGraphicsOutputProtocolGuid
   gEfiSimpleTextInProtocolGuid
   gEfiSimpleTextOutProtocolGuid
+  gHardwareInterruptProtocolGuid
 
 [Guids]
   gEfiEventExitBootServicesGuid

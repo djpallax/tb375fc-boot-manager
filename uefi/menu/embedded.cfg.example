@@ -1,0 +1,53 @@
+# Built into the boot image. It loads the menu kept on disk, which can be
+# changed without flashing, and still has the entries below if that fails.
+set default=lineage
+set timeout_style=menu
+set timeout=5
+# The firmware turns this into 1 when Android asks for its recovery.
+set tb375fc_bcb_recovery=0
+# And this into the entry asked for the next start only, erased from the disk.
+set tb375fc_next="" #-------------------------------
+insmod part_gpt
+insmod ext2
+
+insmod efi_gop
+if loadfont (memdisk)/boot/grub/fonts/menu.pf2; then
+    set gfxmode=2944x1840,auto
+    if terminal_output gfxterm; then
+        set color_normal=white/black
+        set color_highlight=black/light-gray
+    fi
+fi
+
+set menu_source=embedded
+if search.fs_uuid REPLACE_WITH_PAYLOAD_FILESYSTEM_UUID bootdisk hd0,gpt83; then
+    export bootdisk
+    if [ -s "(${bootdisk})/boot/tb375fc-grub/menu.cfg" ]; then
+        source "(${bootdisk})/boot/tb375fc-grub/menu.cfg"
+    fi
+fi
+
+# The last line of the menu on disk sets this, so a broken one is noticed.
+if [ "$menu_source" = disk ]; then
+    submenu 'Menú de respaldo' --id backup {
+        source (memdisk)/boot/grub/entries.cfg
+        menuentry 'Atrás' --id back {
+            set tb_back=1
+            export tb_back
+            configfile (memdisk)/boot/grub/grub.cfg
+        }
+    }
+else
+    source (memdisk)/boot/grub/entries.cfg
+fi
+
+if [ "$tb_back" = 1 ]; then
+    # Back from a submenu: someone is choosing, so do not count down.
+    unset timeout
+elif [ "$tb375fc_bcb_recovery" = 1 ]; then
+    set default=orangefox
+    set timeout=0
+elif [ -n "$tb375fc_next" ]; then
+    set default="$tb375fc_next"
+    set timeout=2
+fi

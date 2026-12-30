@@ -1,0 +1,12 @@
+[Unit]
+Description=Pass "reboot recovery" and the like on to the boot menu
+ConditionPathExists=/run/systemd/reboot-param
+DefaultDependencies=no
+Before=umount.target final.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/tb375fc-grub al-reiniciar
+
+[Install]
+WantedBy=reboot.target

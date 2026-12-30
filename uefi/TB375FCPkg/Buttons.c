@@ -6,7 +6,6 @@
 #include <Library/ResetSystemLib.h>
 #include <Library/TimerLib.h>
 
-#define PMIF_BASE 0x1CC04000
 #define KEYPAD_MEM 0x1C00E004
 #define WDT_RESTART 0x1C00A008
 #define POLL_100NS 250000
@@ -17,42 +16,19 @@
 
 STATIC EFI_BOOT_SERVICES *mBoot;
 STATIC EFI_EVENT mPoll;
-STATIC EFI_INPUT_KEY mPending;
-STATIC BOOLEAN mQueued, mRamoops, mArmed, mIdleSent;
+STATIC EFI_INPUT_KEY mQueue[32];
+STATIC UINTN mFirst, mCount;
+STATIC BOOLEAN mRamoops, mArmed, mIdleSent, mTyped;
 STATIC UINT8 mPrevious, mStable, mRepeats;
 STATIC UINT64 mStart, mLastInput, mLastFeed;
 
 STATIC BOOLEAN
-WaitPmif (UINT32 State)
-{
-  UINTN Attempt;
-
-  for (Attempt = 0; Attempt < 100; Attempt++) {
-    if (((MmioRead32 (PMIF_BASE + 0x8A8) >> 1) & 7) == State) {
-      return TRUE;
-    }
-    MicroSecondDelay (10);
-  }
-  return FALSE;
-}
-
-STATIC BOOLEAN
 SampleButtons (UINT8 *Keys)
 {
-  UINT32 Pmic, Keypad;
+  UINT8 Pmic;
+  UINT32 Keypad;
 
-  // The Xiaomi 14T reference uses the same PMIF SWINF2 and MT6363 SID.
-  // Only issue an SPMI read and acknowledge its host-side completion.
-  if ((MmioRead32 (PMIF_BASE) & BIT0) == 0 || !WaitPmif (0)) {
-    return FALSE;
-  }
-  MmioWrite32 (PMIF_BASE + 0x880, 0xC400001E);
-  if (!WaitPmif (6)) {
-    return FALSE;
-  }
-  Pmic = MmioRead32 (PMIF_BASE + 0x894);
-  MmioWrite32 (PMIF_BASE + 0x8A4, 1);
-  if (!WaitPmif (0) || (Pmic & 0xFF) == 0xFF) {
+  if (!ReadPmic (4, 0x1E, &Pmic) || Pmic == 0xFF) {
     return FALSE;
   }
 
@@ -67,7 +43,7 @@ STATIC EFI_STATUS EFIAPI
 ResetInput (EFI_SIMPLE_TEXT_INPUT_PROTOCOL *This, BOOLEAN ExtendedVerification)
 {
   EFI_TPL Previous = mBoot->RaiseTPL (TPL_NOTIFY);
-  mQueued = FALSE;
+  mCount = 0;
   mArmed = FALSE;
   mRepeats = 0;
   mBoot->RestoreTPL (Previous);
@@ -80,9 +56,11 @@ ReadInput (EFI_SIMPLE_TEXT_INPUT_PROTOCOL *This, EFI_INPUT_KEY *Key)
   EFI_TPL Previous = mBoot->RaiseTPL (TPL_NOTIFY);
   EFI_STATUS Status = EFI_NOT_READY;
 
-  if (mQueued) {
-    *Key = mPending;
-    mQueued = FALSE;
+  DecodeKeyboard ();
+  if (mCount != 0) {
+    *Key = mQueue[mFirst];
+    mFirst = (mFirst + 1) % ARRAY_SIZE (mQueue);
+    mCount--;
     Status = EFI_SUCCESS;
   }
   mBoot->RestoreTPL (Previous);
@@ -92,7 +70,8 @@ ReadInput (EFI_SIMPLE_TEXT_INPUT_PROTOCOL *This, EFI_INPUT_KEY *Key)
 STATIC VOID EFIAPI
 WaitInput (EFI_EVENT Event, VOID *Context)
 {
-  if (mQueued) {
+  DecodeKeyboard ();
+  if (mCount != 0) {
     mBoot->SignalEvent (Event);
   }
 }
@@ -100,13 +79,30 @@ WaitInput (EFI_EVENT Event, VOID *Context)
 STATIC EFI_SIMPLE_TEXT_INPUT_PROTOCOL mInput = { ResetInput, ReadInput, NULL };
 
 STATIC VOID
+AddKey (UINT16 ScanCode, CHAR16 Character)
+{
+  if (mCount < ARRAY_SIZE (mQueue)) {
+    EFI_INPUT_KEY *Key = &mQueue[(mFirst + mCount++) % ARRAY_SIZE (mQueue)];
+
+    Key->ScanCode = ScanCode;
+    Key->UnicodeChar = Character;
+  }
+}
+
+STATIC VOID
 Queue (UINT8 Key)
 {
-  if (!mQueued) {
-    mPending.ScanCode = Key == KEY_UP ? SCAN_UP : Key == KEY_DOWN ? SCAN_DOWN : SCAN_NULL;
-    mPending.UnicodeChar = Key == KEY_POWER ? CHAR_CARRIAGE_RETURN : 0;
-    mQueued = TRUE;
-  }
+  AddKey (Key == KEY_UP ? SCAN_UP : Key == KEY_DOWN ? SCAN_DOWN : SCAN_NULL,
+          Key == KEY_POWER ? CHAR_CARRIAGE_RETURN : 0);
+}
+
+// From the keyboard, at TPL_NOTIFY
+VOID
+QueueKey (UINT16 ScanCode, CHAR16 Character)
+{
+  mLastInput = GetTimeInNanoSecond (GetPerformanceCounter () - mStart);
+  mTyped = TRUE;
+  AddKey (ScanCode, Character);
 }
 
 STATIC VOID EFIAPI
@@ -115,8 +111,8 @@ PollButtons (EFI_EVENT Event, VOID *Context)
   UINT64 Now = GetTimeInNanoSecond (GetPerformanceCounter () - mStart);
   UINT8 Sample, Edge;
 
-  // Reload the already configured LK watchdog only during the bounded test.
-  if (Now < 125 * SECOND_NS && Now - mLastFeed >= 2 * SECOND_NS) {
+  // Reload the already configured LK watchdog only while someone may choose.
+  if (!mIdleSent && Now - mLastFeed >= 2 * SECOND_NS) {
     MmioWrite32 (WDT_RESTART, 0x1971);
     mLastFeed = Now;
   }
@@ -140,10 +136,11 @@ PollButtons (EFI_EVENT Event, VOID *Context)
       }
     }
   }
-  // GRUB cancels its own countdown on interaction. In the test menu both
-  // choices are safe to exit, so confirm the selection after inactivity.
-  if (!mIdleSent && (Now >= 120 * SECOND_NS ||
-      (mLastInput != 0 && Now - mLastInput >= 60 * SECOND_NS))) {
+  PollKeyboard ();
+  // GRUB cancels its own countdown on interaction. Do not let the tablet sit
+  // in the menu: restart it after 2 minutes, 1 minute from the last button, or
+  // 10 minutes from the last key, as someone may be editing an entry.
+  if (!mIdleSent && Now - mLastInput >= (mTyped ? 600 : mLastInput != 0 ? 60 : 120) * SECOND_NS) {
     mIdleSent = TRUE;
     Report ("TB375FC: BUTTON TEST IDLE EXIT\r\n", mRamoops);
 #if TB375FC_ARCH_BOOT
@@ -162,6 +159,7 @@ StartButtons (EFI_BOOT_SERVICES *Boot, BOOLEAN Ramoops, EFI_SIMPLE_TEXT_INPUT_PR
 
   mBoot = Boot;
   mRamoops = Ramoops;
+  StartKeyboard (Boot);
   if (!SampleButtons (&Keys)) {
     Report ("TB375FC: BUTTON PMIF INITIAL READ FAILED\r\n", Ramoops);
   }
@@ -186,8 +184,11 @@ VOID
 StopButtons (VOID)
 {
   if (mPoll != NULL) {
-    mBoot->CloseEvent (mPoll);
+    // This also runs at ExitBootServices, so leave the memory map alone.
+    mBoot->SetTimer (mPoll, TimerCancel, 0);
     mPoll = NULL;
+    Report (KeyboardStatus (), mRamoops);
+    StopKeyboard ();
   }
 }
 #endif
